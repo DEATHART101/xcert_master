@@ -1,0 +1,45 @@
+# FastAPI and ASGI server
+fastapi==0.109.0
+uvicorn[standard]==0.27.0
+python-multipart==0.0.6
+
+# Database
+sqlalchemy==2.0.25
+alembic==1.13.1
+
+# ACME and certificates
+acme==2.8.0
+certbot==2.8.0
+cryptography==42.0.0
+josepy==1.14.0
+
+# SSH
+paramiko==3.4.0
+
+# Task scheduling
+apscheduler==3.10.4
+
+# DNS providers
+dnspython==2.4.2
+aliyun-python-sdk-core==2.14.0
+aliyun-python-sdk-alidns==3.0.7
+tencentcloud-sdk-python==3.0.1076
+cloudflare==2.11.7
+
+# Authentication and security
+python-jose[cryptography]==3.3.0
+passlib[bcrypt]==1.7.4
+python-dotenv==1.0.0
+
+# HTTP client
+httpx==0.26.0
+requests==2.31.0
+
+# Data validation
+pydantic==2.5.3
+pydantic-settings==2.1.0
+email-validator==2.1.0
+
+# Utilities
+python-dateutil==2.8.2
+pytz==2024.1

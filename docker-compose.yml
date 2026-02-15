@@ -1,0 +1,64 @@
+version: '3.8'
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: xcert-backend
+    expose:
+      - "8000"
+    volumes:
+      - ./data/certs:/app/data/certs
+      - ./data/db:/app/data/db
+      - ./data/logs:/app/data/logs
+    environment:
+      - DATABASE_URL=sqlite:////app/data/db/xcert.db
+      - SECRET_KEY=${SECRET_KEY}
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY}
+      - API_TOKEN=${API_TOKEN}
+      - ACME_DIRECTORY_URL=${ACME_DIRECTORY_URL:-https://acme-v02.api.letsencrypt.org/directory}
+      - ACME_EMAIL=${ACME_EMAIL}
+      - DEBUG=${DEBUG:-False}
+      - SCHEDULER_ENABLED=${SCHEDULER_ENABLED:-True}
+    restart: unless-stopped
+    networks:
+      - xcert-network
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: xcert-frontend
+    depends_on:
+      - backend
+    environment:
+      - API_TOKEN=${API_TOKEN}
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.xcert.rule=Host(`xcert.humbleabode.cn`)"
+      - "traefik.http.routers.xcert.entrypoints=websecure"
+      - "traefik.http.routers.xcert.tls=true"
+      - "traefik.http.routers.xcert.tls.certresolver=letsencrypt"
+      - "traefik.http.services.xcert.loadbalancer.server.port=80"
+      # HTTP to HTTPS redirect
+      - "traefik.http.routers.xcert-http.rule=Host(`xcert.humbleabode.cn`)"
+      - "traefik.http.routers.xcert-http.entrypoints=web"
+      - "traefik.http.routers.xcert-http.middlewares=https-redirect"
+      - "traefik.http.middlewares.https-redirect.redirectscheme.scheme=https"
+      - "traefik.http.middlewares.https-redirect.redirectscheme.permanent=true"
+    restart: unless-stopped
+    networks:
+      - xcert-network
+      - traefik-network
+
+networks:
+  xcert-network:
+    driver: bridge
+  traefik-network:
+    external: true
+
+volumes:
+  certs:
+  db:
+  logs:
