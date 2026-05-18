@@ -36,13 +36,13 @@ services:
       - API_TOKEN=${API_TOKEN}
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.xcert.rule=Host(`xcert.humbleabode.cn`)"
+      - "traefik.http.routers.xcert.rule=Host(`xcert.humblebot.site`)"
       - "traefik.http.routers.xcert.entrypoints=websecure"
       - "traefik.http.routers.xcert.tls=true"
       - "traefik.http.routers.xcert.tls.certresolver=letsencrypt"
       - "traefik.http.services.xcert.loadbalancer.server.port=80"
       # HTTP to HTTPS redirect
-      - "traefik.http.routers.xcert-http.rule=Host(`xcert.humbleabode.cn`)"
+      - "traefik.http.routers.xcert-http.rule=Host(`xcert.humblebot.site`)"
       - "traefik.http.routers.xcert-http.entrypoints=web"
       - "traefik.http.routers.xcert-http.middlewares=https-redirect"
       - "traefik.http.middlewares.https-redirect.redirectscheme.scheme=https"

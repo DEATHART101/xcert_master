@@ -1,6 +1,7 @@
 """
 Certificate API endpoints
 """
+from datetime import datetime
 import logging
 import json
 import zipfile
@@ -285,7 +286,7 @@ async def push_certificate(
                 ssh_service = SSHService(listener)
                 result = ssh_service.deploy_certificate(certificate)
 
-                listener.last_deploy_at = db.func.now()
+                listener.last_deploy_at = datetime.utcnow()
                 listener.last_deploy_status = 'success'
                 listener.last_deploy_message = 'Certificate deployed successfully'
 
@@ -307,7 +308,7 @@ async def push_certificate(
         except Exception as e:
             logger.error(f"Failed to deploy to listener {listener.id}: {str(e)}")
 
-            listener.last_deploy_at = db.func.now()
+            listener.last_deploy_at = datetime.utcnow()
             listener.last_deploy_status = 'failed'
             listener.last_deploy_message = str(e)
 
