@@ -25,6 +25,8 @@ export default function DNSProviders() {
   const [testDomain, setTestDomain] = useState('')
   const [testing, setTesting] = useState(false)
   const [form] = Form.useForm()
+  const providerType = Form.useWatch('provider_type', form)
+  const isCloudflare = providerType === 'cloudflare'
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -44,11 +46,15 @@ export default function DNSProviders() {
   const handleSubmit = async (values: DNSProviderCreate) => {
     setSubmitting(true)
     try {
+      const payload = values.provider_type === 'cloudflare'
+        ? { ...values, secret_key: '' }
+        : values
+
       if (editing) {
-        await dnsProvidersApi.update(editing.id, values)
+        await dnsProvidersApi.update(editing.id, payload)
         message.success('Updated')
       } else {
-        await dnsProvidersApi.create(values)
+        await dnsProvidersApi.create(payload)
         message.success('Created')
       }
       setModalOpen(false)
@@ -197,18 +203,20 @@ export default function DNSProviders() {
           </Form.Item>
           <Form.Item
             name="access_key"
-            label="Access Key"
-            rules={[{ required: !editing, message: 'Access key is required' }]}
+            label={isCloudflare ? 'API Token' : 'Access Key'}
+            rules={[{ required: !editing, message: isCloudflare ? 'API token is required' : 'Access key is required' }]}
           >
-            <Input placeholder={editing ? '(unchanged if empty)' : 'Access Key / Email'} />
+            <Input placeholder={editing ? '(unchanged if empty)' : isCloudflare ? 'Cloudflare API Token' : 'Access Key / Email'} />
           </Form.Item>
-          <Form.Item
-            name="secret_key"
-            label="Secret Key"
-            rules={[{ required: !editing, message: 'Secret key is required' }]}
-          >
-            <Input.Password placeholder={editing ? '(unchanged if empty)' : 'Secret Key / API Token'} />
-          </Form.Item>
+          {!isCloudflare && (
+            <Form.Item
+              name="secret_key"
+              label="Secret Key"
+              rules={[{ required: !editing, message: 'Secret key is required' }]}
+            >
+              <Input.Password placeholder={editing ? '(unchanged if empty)' : 'Secret Key'} />
+            </Form.Item>
+          )}
           <Form.Item>
             <Button type="primary" htmlType="submit" loading={submitting} block>
               {editing ? 'Update' : 'Create'}

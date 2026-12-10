@@ -1,12 +1,15 @@
-import { useState } from 'react'
+import { useState, useContext } from 'react'
 import { Outlet, useNavigate, useLocation } from 'react-router-dom'
-import { Layout as AntLayout, Menu } from 'antd'
+import { Layout as AntLayout, Menu, Button, theme } from 'antd'
 import {
   DashboardOutlined,
   SafetyCertificateOutlined,
   CloudServerOutlined,
   SendOutlined,
+  SunOutlined,
+  MoonOutlined,
 } from '@ant-design/icons'
+import { ThemeContext } from '../App'
 
 const { Sider, Content, Header } = AntLayout
 
@@ -21,6 +24,8 @@ export default function Layout() {
   const [collapsed, setCollapsed] = useState(false)
   const navigate = useNavigate()
   const location = useLocation()
+  const { dark, toggle } = useContext(ThemeContext)
+  const { token } = theme.useToken()
 
   return (
     <AntLayout style={{ minHeight: '100vh' }}>
@@ -54,13 +59,22 @@ export default function Layout() {
         <Header
           style={{
             padding: '0 24px',
-            background: '#fff',
+            background: token.colorBgContainer,
             display: 'flex',
             alignItems: 'center',
-            borderBottom: '1px solid #f0f0f0',
+            justifyContent: 'space-between',
+            borderBottom: `1px solid ${token.colorBorderSecondary}`,
           }}
         >
-          <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>SSL Certificate Manager</h2>
+          <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, color: token.colorText }}>
+            SSL Certificate Manager
+          </h2>
+          <Button
+            type="text"
+            icon={dark ? <SunOutlined /> : <MoonOutlined />}
+            onClick={toggle}
+            style={{ fontSize: 18 }}
+          />
         </Header>
         <Content style={{ margin: 24 }}>
           <Outlet />

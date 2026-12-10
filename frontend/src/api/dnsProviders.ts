@@ -18,7 +18,7 @@ export interface DNSProviderCreate {
   name: string
   provider_type: string
   access_key: string
-  secret_key: string
+  secret_key?: string
   config?: string
 }
 

@@ -102,8 +102,8 @@ class CertificateService:
         return {
             'issuer': cert.issuer.rfc4514_string(),
             'serial_number': str(cert.serial_number),
-            'issued_at': cert.not_valid_before,
-            'expire_at': cert.not_valid_after
+            'issued_at': getattr(cert, 'not_valid_before_utc', cert.not_valid_before),
+            'expire_at': getattr(cert, 'not_valid_after_utc', cert.not_valid_after)
         }
 
     def _log_operation(
@@ -217,14 +217,21 @@ class CertificateService:
             # Create ACME service
             acme_service = ACMEService(
                 directory_url=acme_account.directory_url if acme_account else None,
-                account_key_pem=acme_account.account_key if acme_account else None
+                account_key_pem=acme_account.account_key if acme_account else None,
+                account_uri=acme_account.account_uri if acme_account else None
             )
 
-            # DNS challenge handler
-            async def dns_challenge_handler(auth_domain: str, record_name: str, validation: str) -> bool:
+            # DNS challenge handler (sync wrapper for async DNS provider methods)
+            import asyncio
+            def dns_challenge_handler(auth_domain: str, record_name: str, validation: str) -> bool:
                 try:
                     root_domain = dns_provider.get_root_domain(auth_domain)
-                    await dns_provider.add_txt_record(root_domain, record_name, validation)
+                    coro = dns_provider.add_txt_record(root_domain, record_name, validation)
+                    # We're inside an async context, so use a new thread to run the coroutine
+                    import concurrent.futures
+                    with concurrent.futures.ThreadPoolExecutor() as pool:
+                        future = pool.submit(asyncio.run, coro)
+                        future.result()
                     return True
                 except DNSException as e:
                     logger.error(f"DNS challenge failed: {str(e)}")
@@ -259,13 +266,16 @@ class CertificateService:
             self.db.commit()
             self.db.refresh(certificate)
 
-            # Clean up DNS records
+            # Clean up DNS records (use base domains, stripping wildcard prefix)
             try:
+                cleanup_domains = set()
                 all_domains = [domain]
                 if san_domains:
                     all_domains.extend(san_domains)
+                for d in all_domains:
+                    cleanup_domains.add(d.lstrip('*.'))
 
-                for auth_domain in all_domains:
+                for auth_domain in cleanup_domains:
                     record_name = f"_acme-challenge.{auth_domain}"
                     root_domain = dns_provider.get_root_domain(auth_domain)
                     await dns_provider.delete_txt_record(root_domain, record_name)
@@ -277,7 +287,7 @@ class CertificateService:
                 "issue",
                 "success",
                 f"Certificate issued successfully for {domain}",
-                log_metadata={'expire_at': cert_info['expire_at'].isoformat()}
+                metadata={'expire_at': cert_info['expire_at'].isoformat()}
             )
 
             logger.info(f"Certificate issued successfully for {domain} (expires: {cert_info['expire_at']})")
@@ -337,57 +347,123 @@ class CertificateService:
 
         logger.info(f"Renewing certificate {certificate_id} for {certificate.domain}")
 
-        # Parse SAN domains
-        san_domains = None
-        if certificate.san_domains:
+        try:
+            dns_provider_model = self.db.query(DNSProvider).filter(
+                DNSProvider.id == certificate.dns_provider_id
+            ).first()
+
+            if not dns_provider_model:
+                raise CertificateException(f"DNS provider not found: {certificate.dns_provider_id}")
+
+            dns_provider = DNSProviderFactory.create(dns_provider_model)
+            acme_account = certificate.acme_account
+
+            san_domains = None
+            if certificate.san_domains:
+                try:
+                    san_domains = json.loads(certificate.san_domains)
+                except json.JSONDecodeError:
+                    pass
+
+            self._log_operation(
+                certificate.id,
+                "renew",
+                "in_progress",
+                f"Starting certificate renewal for {certificate.domain}"
+            )
+
+            acme_service = ACMEService(
+                directory_url=acme_account.directory_url if acme_account else None,
+                account_key_pem=acme_account.account_key if acme_account else None,
+                account_uri=acme_account.account_uri if acme_account else None
+            )
+
+            import asyncio
+
+            def dns_challenge_handler(auth_domain: str, record_name: str, validation: str) -> bool:
+                try:
+                    root_domain = dns_provider.get_root_domain(auth_domain)
+                    coro = dns_provider.add_txt_record(root_domain, record_name, validation)
+                    import concurrent.futures
+                    with concurrent.futures.ThreadPoolExecutor() as pool:
+                        future = pool.submit(asyncio.run, coro)
+                        future.result()
+                    return True
+                except DNSException as e:
+                    logger.error(f"DNS challenge failed: {str(e)}")
+                    return False
+
+            cert_data = acme_service.issue_certificate(
+                domain=certificate.domain,
+                san_domains=san_domains,
+                key_size=certificate.key_size,
+                dns_challenge_handler=dns_challenge_handler
+            )
+
+            file_paths = self._save_certificate_files(certificate.id, certificate.domain, cert_data)
+            cert_info = self._parse_certificate(cert_data['certificate'])
+
+            certificate.cert_path = file_paths['cert_path']
+            certificate.key_path = file_paths['key_path']
+            certificate.fullchain_path = file_paths['fullchain_path']
+            certificate.csr_path = file_paths['csr_path']
+            certificate.issuer = cert_info['issuer']
+            certificate.serial_number = cert_info['serial_number']
+            certificate.issued_at = cert_info['issued_at']
+            certificate.expire_at = cert_info['expire_at']
+            certificate.status = "active"
+            certificate.last_renew_attempt = datetime.utcnow()
+            certificate.renew_failure_count = 0
+            certificate.updated_at = datetime.utcnow()
+
+            self.db.commit()
+            self.db.refresh(certificate)
+
             try:
-                san_domains = json.loads(certificate.san_domains)
-            except json.JSONDecodeError:
-                pass
+                cleanup_domains = set()
+                all_domains = [certificate.domain]
+                if san_domains:
+                    all_domains.extend(san_domains)
+                for d in all_domains:
+                    cleanup_domains.add(d.lstrip('*.'))
 
-        # Renew (same as issue)
-        renewed_cert = await self.issue_certificate(
-            domain=certificate.domain,
-            san_domains=san_domains,
-            dns_provider_id=certificate.dns_provider_id,
-            acme_account_id=certificate.acme_account_id,
-            auto_renew=certificate.auto_renew,
-            renew_days=certificate.renew_days,
-            key_size=certificate.key_size
-        )
+                for auth_domain in cleanup_domains:
+                    record_name = f"_acme-challenge.{auth_domain}"
+                    root_domain = dns_provider.get_root_domain(auth_domain)
+                    await dns_provider.delete_txt_record(root_domain, record_name)
+            except Exception as e:
+                logger.warning(f"Failed to clean up DNS records: {str(e)}")
 
-        # Update original certificate with renewed data
-        certificate.cert_path = renewed_cert.cert_path
-        certificate.key_path = renewed_cert.key_path
-        certificate.fullchain_path = renewed_cert.fullchain_path
-        certificate.csr_path = renewed_cert.csr_path
-        certificate.issuer = renewed_cert.issuer
-        certificate.serial_number = renewed_cert.serial_number
-        certificate.issued_at = renewed_cert.issued_at
-        certificate.expire_at = renewed_cert.expire_at
-        certificate.status = "active"
-        certificate.last_renew_attempt = datetime.utcnow()
-        certificate.renew_failure_count = 0
-        certificate.updated_at = datetime.utcnow()
+            self._log_operation(
+                certificate.id,
+                "renew",
+                "success",
+                f"Certificate renewed successfully for {certificate.domain}",
+                metadata={'expire_at': certificate.expire_at.isoformat()}
+            )
 
-        self.db.commit()
-        self.db.refresh(certificate)
+            logger.info(f"Certificate renewed successfully for {certificate.domain}")
 
-        # Delete the temporary renewed certificate record
-        self.db.delete(renewed_cert)
-        self.db.commit()
+            return certificate
 
-        self._log_operation(
-            certificate.id,
-            "renew",
-            "success",
-            f"Certificate renewed successfully for {certificate.domain}",
-            log_metadata={'expire_at': certificate.expire_at.isoformat()}
-        )
+        except (ACMEException, DNSException, CertificateException) as e:
+            self._log_operation(
+                certificate.id,
+                "renew",
+                "failed",
+                error_message=str(e)
+            )
+            raise CertificateException(f"Certificate renewal failed: {str(e)}")
 
-        logger.info(f"Certificate renewed successfully for {certificate.domain}")
-
-        return certificate
+        except Exception as e:
+            logger.error(f"Unexpected error during certificate renewal: {str(e)}")
+            self._log_operation(
+                certificate.id,
+                "renew",
+                "failed",
+                error_message=str(e)
+            )
+            raise CertificateException(f"Certificate renewal failed: {str(e)}")
 
     def revoke_certificate(self, certificate_id: int, reason: int = 0) -> bool:
         """

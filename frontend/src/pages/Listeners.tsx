@@ -1,14 +1,17 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, type Dispatch, type SetStateAction } from 'react'
 import {
   Table, Button, Tag, Space, Modal, Form, Input, Select, InputNumber,
   message, Popconfirm, Card, Typography, Switch,
 } from 'antd'
 import {
-  PlusOutlined, EditOutlined, DeleteOutlined, ApiOutlined, SendOutlined,
+  PlusOutlined, EditOutlined, DeleteOutlined, ApiOutlined, SendOutlined, CopyOutlined,
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
+import type { SortOrder } from 'antd/es/table/interface'
 import { listenersApi, Listener, ListenerCreate } from '../api/listeners'
 import { certificatesApi, Certificate } from '../api/certificates'
+
+const sortDirections: SortOrder[] = ['ascend', 'descend']
 
 export default function Listeners() {
   const [loading, setLoading] = useState(false)
@@ -18,6 +21,11 @@ export default function Listeners() {
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Listener | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [duplicatingIds, setDuplicatingIds] = useState<number[]>([])
+  const [testingIds, setTestingIds] = useState<number[]>([])
+  const [pushingIds, setPushingIds] = useState<number[]>([])
+  const [deletingIds, setDeletingIds] = useState<number[]>([])
+  const [togglingIds, setTogglingIds] = useState<number[]>([])
   const [form] = Form.useForm()
   const listenerType = Form.useWatch('listener_type', form)
   const authType = Form.useWatch('ssh_auth_type', form)
@@ -40,6 +48,17 @@ export default function Listeners() {
   }, [])
 
   useEffect(() => { load() }, [load])
+
+  const setRowLoading = (
+    setter: Dispatch<SetStateAction<number[]>>,
+    id: number,
+    loading: boolean
+  ) => {
+    setter((ids) => {
+      if (loading) return ids.includes(id) ? ids : [...ids, id]
+      return ids.filter((rowId) => rowId !== id)
+    })
+  }
 
   const handleSubmit = async (values: ListenerCreate) => {
     setSubmitting(true)
@@ -77,71 +96,117 @@ export default function Listeners() {
       remote_fullchain_path: record.remote_fullchain_path,
       post_deploy_command: record.post_deploy_command,
       webhook_url: record.webhook_url,
+      cdn_domains: record.cdn_domains,
     })
     setModalOpen(true)
   }
 
   const handleDelete = async (id: number) => {
+    setRowLoading(setDeletingIds, id, true)
     try {
       await listenersApi.delete(id)
       message.success('Deleted')
       load()
     } catch (e: unknown) {
       message.error((e as Error).message)
+    } finally {
+      setRowLoading(setDeletingIds, id, false)
+    }
+  }
+
+  const handleDuplicate = async (id: number) => {
+    setRowLoading(setDuplicatingIds, id, true)
+    try {
+      await listenersApi.duplicate(id)
+      message.success('Duplicated')
+      load()
+    } catch (e: unknown) {
+      message.error((e as Error).message)
+    } finally {
+      setRowLoading(setDuplicatingIds, id, false)
     }
   }
 
   const handleTest = async (id: number) => {
+    setRowLoading(setTestingIds, id, true)
     try {
       const res = await listenersApi.test(id)
       if (res.data.success) {
         message.success(res.data.message)
       } else {
         message.error(res.data.message)
+        Modal.error({
+          title: 'Connection Test Failed',
+          width: 720,
+          content: <pre style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{res.data.message}</pre>,
+        })
       }
     } catch (e: unknown) {
       message.error((e as Error).message)
+    } finally {
+      setRowLoading(setTestingIds, id, false)
     }
   }
 
   const handlePush = async (id: number) => {
+    setRowLoading(setPushingIds, id, true)
     try {
       const res = await listenersApi.push(id)
       if (res.data.success) {
         message.success(res.data.message)
+        Modal.success({
+          title: 'Push Complete',
+          width: 720,
+          content: <pre style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{res.data.message}</pre>,
+        })
       } else {
         message.error(res.data.message)
+        Modal.error({
+          title: 'Push Failed',
+          width: 720,
+          content: <pre style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{res.data.message}</pre>,
+        })
       }
       load()
     } catch (e: unknown) {
       message.error((e as Error).message)
+    } finally {
+      setRowLoading(setPushingIds, id, false)
     }
   }
 
   const handleToggleActive = async (record: Listener) => {
+    setRowLoading(setTogglingIds, record.id, true)
     try {
       await listenersApi.update(record.id, { is_active: record.is_active ? 0 : 1 })
       message.success('Updated')
       load()
     } catch (e: unknown) {
       message.error((e as Error).message)
+    } finally {
+      setRowLoading(setTogglingIds, record.id, false)
     }
   }
 
   const certMap = new Map(certs.map((c) => [c.id, c]))
+  const compareText = (a?: string | null, b?: string | null) => (a || '').localeCompare(b || '')
 
   const columns = [
     {
       title: 'Name',
       dataIndex: 'name',
       key: 'name',
+      sorter: (a: Listener, b: Listener) => compareText(a.name, b.name),
+      sortDirections,
       render: (text: string) => <Typography.Text strong>{text}</Typography.Text>,
     },
     {
       title: 'Type',
       dataIndex: 'listener_type',
       key: 'listener_type',
-      width: 90,
+      width: 130,
+      sorter: (a: Listener, b: Listener) => compareText(a.listener_type, b.listener_type),
+      sortDirections,
       render: (val: string) => <Tag>{val.toUpperCase()}</Tag>,
     },
     {
@@ -149,6 +214,8 @@ export default function Listeners() {
       dataIndex: 'certificate_id',
       key: 'certificate_id',
       width: 180,
+      sorter: (a: Listener, b: Listener) => compareText(certMap.get(a.certificate_id)?.domain, certMap.get(b.certificate_id)?.domain),
+      sortDirections,
       render: (id: number) => certMap.get(id)?.domain || `#${id}`,
     },
     {
@@ -156,14 +223,26 @@ export default function Listeners() {
       dataIndex: 'is_active',
       key: 'is_active',
       width: 80,
+      sorter: (a: Listener, b: Listener) => a.is_active - b.is_active,
+      sortDirections,
       render: (val: number, record: Listener) => (
-        <Switch checked={!!val} size="small" onChange={() => handleToggleActive(record)} />
+        <Switch
+          checked={!!val}
+          size="small"
+          loading={togglingIds.includes(record.id)}
+          onChange={() => handleToggleActive(record)}
+        />
       ),
     },
     {
       title: 'Last Deploy',
       key: 'last_deploy',
       width: 180,
+      sorter: (a: Listener, b: Listener) => (
+        (a.last_deploy_at ? dayjs(a.last_deploy_at).valueOf() : 0)
+        - (b.last_deploy_at ? dayjs(b.last_deploy_at).valueOf() : 0)
+      ),
+      sortDirections,
       render: (_: unknown, record: Listener) => {
         if (!record.last_deploy_at) return '-'
         return (
@@ -184,15 +263,46 @@ export default function Listeners() {
       width: 200,
       render: (_: unknown, record: Listener) => (
         <Space size="small">
-          <Button type="text" size="small" icon={<ApiOutlined />} onClick={() => handleTest(record.id)}>
+          <Button
+            type="text"
+            size="small"
+            icon={<CopyOutlined />}
+            loading={duplicatingIds.includes(record.id)}
+            disabled={duplicatingIds.includes(record.id)}
+            onClick={() => handleDuplicate(record.id)}
+          >
+            Duplicate
+          </Button>
+          <Button
+            type="text"
+            size="small"
+            icon={<ApiOutlined />}
+            loading={testingIds.includes(record.id)}
+            disabled={testingIds.includes(record.id)}
+            onClick={() => handleTest(record.id)}
+          >
             Test
           </Button>
-          <Button type="text" size="small" icon={<SendOutlined />} onClick={() => handlePush(record.id)}>
+          <Button
+            type="text"
+            size="small"
+            icon={<SendOutlined />}
+            loading={pushingIds.includes(record.id)}
+            disabled={pushingIds.includes(record.id)}
+            onClick={() => handlePush(record.id)}
+          >
             Push
           </Button>
           <Button type="text" size="small" icon={<EditOutlined />} onClick={() => handleEdit(record)} />
           <Popconfirm title="Delete this listener?" onConfirm={() => handleDelete(record.id)}>
-            <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+            <Button
+              type="text"
+              size="small"
+              danger
+              icon={<DeleteOutlined />}
+              loading={deletingIds.includes(record.id)}
+              disabled={deletingIds.includes(record.id)}
+            />
           </Popconfirm>
         </Space>
       ),
@@ -242,7 +352,6 @@ export default function Listeners() {
           <Form.Item name="certificate_id" label="Certificate" rules={[{ required: !editing }]}>
             <Select
               placeholder="Select certificate"
-              disabled={!!editing}
               options={certs.map((c) => ({ label: `${c.domain} (${c.status})`, value: c.id }))}
             />
           </Form.Item>
@@ -253,6 +362,7 @@ export default function Listeners() {
                 { label: 'SSH', value: 'ssh' },
                 { label: 'Webhook', value: 'webhook' },
                 { label: 'Local', value: 'local' },
+                { label: 'Tencent CDN', value: 'tencent_cdn' },
               ]}
             />
           </Form.Item>
@@ -308,6 +418,24 @@ export default function Listeners() {
               </Form.Item>
               <Form.Item name="webhook_headers" label="Headers (JSON)">
                 <Input.TextArea rows={3} placeholder='{"Authorization": "Bearer xxx"}' />
+              </Form.Item>
+            </>
+          )}
+
+          {(listenerType === 'tencent_cdn' || (!listenerType && editing?.listener_type === 'tencent_cdn')) && (
+            <>
+              <Form.Item name="cloud_secret_id" label="Tencent Cloud SecretId" rules={[{ required: !editing }]}>
+                <Input placeholder={editing ? '(unchanged if empty)' : 'AKID...'} />
+              </Form.Item>
+              <Form.Item name="cloud_secret_key" label="Tencent Cloud SecretKey" rules={[{ required: !editing }]}>
+                <Input.Password placeholder={editing ? '(unchanged if empty)' : 'SecretKey'} />
+              </Form.Item>
+              <Form.Item
+                name="cdn_domains"
+                label="CDN Domains"
+                rules={[{ required: true, message: 'At least one CDN domain is required' }]}
+              >
+                <Input.TextArea rows={3} placeholder="One domain per line or comma-separated" />
               </Form.Item>
             </>
           )}

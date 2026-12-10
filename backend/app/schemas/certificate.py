@@ -19,6 +19,7 @@ class CertificateCreate(BaseModel):
 
 class CertificateUpdate(BaseModel):
     """Schema for updating certificate configuration"""
+    dns_provider_id: Optional[int] = None
     auto_renew: Optional[bool] = None
     renew_days: Optional[int] = Field(None, ge=1, le=30)
 

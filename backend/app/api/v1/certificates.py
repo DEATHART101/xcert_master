@@ -13,7 +13,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import Certificate
+from app.models import Certificate, DNSProvider
 from app.schemas.certificate import (
     CertificateCreate,
     CertificateUpdate,
@@ -22,6 +22,7 @@ from app.schemas.certificate import (
 )
 from app.services.certificate_service import CertificateService
 from app.services.ssh_service import SSHService
+from app.services.tencent_cdn_service import TencentCDNService
 from app.core.security import get_current_user_optional
 from app.core.exceptions import CertificateException
 
@@ -145,6 +146,12 @@ async def update_certificate(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Certificate not found")
 
     # Update fields
+    if cert_data.dns_provider_id is not None:
+        dns_provider = db.query(DNSProvider).filter(DNSProvider.id == cert_data.dns_provider_id).first()
+        if not dns_provider:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DNS provider not found")
+        certificate.dns_provider_id = cert_data.dns_provider_id
+
     if cert_data.auto_renew is not None:
         certificate.auto_renew = cert_data.auto_renew
 
@@ -285,18 +292,8 @@ async def push_certificate(
             if listener.listener_type == 'ssh':
                 ssh_service = SSHService(listener)
                 result = ssh_service.deploy_certificate(certificate)
-
-                listener.last_deploy_at = datetime.utcnow()
-                listener.last_deploy_status = 'success'
-                listener.last_deploy_message = 'Certificate deployed successfully'
-
-                results.append({
-                    "listener_id": listener.id,
-                    "listener_name": listener.name,
-                    "status": "success",
-                    "message": "Certificate deployed successfully"
-                })
-
+            elif listener.listener_type == 'tencent_cdn':
+                result = TencentCDNService(listener).deploy_certificate(certificate)
             else:
                 results.append({
                     "listener_id": listener.id,
@@ -304,6 +301,18 @@ async def push_certificate(
                     "status": "skipped",
                     "message": f"Listener type '{listener.listener_type}' not supported"
                 })
+                continue
+
+            listener.last_deploy_at = datetime.utcnow()
+            listener.last_deploy_status = 'success'
+            listener.last_deploy_message = 'Certificate deployed successfully'
+
+            results.append({
+                "listener_id": listener.id,
+                "listener_name": listener.name,
+                "status": "success",
+                "message": f"Certificate deployed successfully: {result}"
+            })
 
         except Exception as e:
             logger.error(f"Failed to deploy to listener {listener.id}: {str(e)}")

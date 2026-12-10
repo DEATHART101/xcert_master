@@ -38,32 +38,17 @@ class TencentCloudDNSProvider(BaseDNSProvider):
             root_domain = self.get_root_domain(record_name)
             subdomain = self.get_subdomain(record_name, root_domain)
 
-            # Check if record exists
-            existing_record = await self._get_record(root_domain, subdomain, 'TXT')
+            # Always create a new record (multiple TXT records with the same
+            # name are needed for wildcard + apex certificate challenges)
+            request = models.CreateRecordRequest()
+            request.Domain = root_domain
+            request.RecordType = 'TXT'
+            request.RecordLine = '默认'
+            request.Value = value
+            request.SubDomain = subdomain
 
-            if existing_record:
-                # Update existing record
-                request = models.ModifyRecordRequest()
-                request.Domain = root_domain
-                request.RecordType = 'TXT'
-                request.RecordLine = '默认'
-                request.Value = value
-                request.RecordId = existing_record['RecordId']
-                request.SubDomain = subdomain
-
-                self.client.ModifyRecord(request)
-                logger.info(f"Updated TencentCloud TXT record: {record_name} = {value}")
-            else:
-                # Create new record
-                request = models.CreateRecordRequest()
-                request.Domain = root_domain
-                request.RecordType = 'TXT'
-                request.RecordLine = '默认'
-                request.Value = value
-                request.SubDomain = subdomain
-
-                self.client.CreateRecord(request)
-                logger.info(f"Added TencentCloud TXT record: {record_name} = {value}")
+            self.client.CreateRecord(request)
+            logger.info(f"Added TencentCloud TXT record: {record_name} = {value}")
 
             return True
 
@@ -73,7 +58,7 @@ class TencentCloudDNSProvider(BaseDNSProvider):
 
     async def delete_txt_record(self, domain: str, record_name: str) -> bool:
         """
-        Delete TXT record from TencentCloud DNS
+        Delete all TXT records matching the record name from TencentCloud DNS
 
         Args:
             domain: Base domain
@@ -86,20 +71,21 @@ class TencentCloudDNSProvider(BaseDNSProvider):
             root_domain = self.get_root_domain(record_name)
             subdomain = self.get_subdomain(record_name, root_domain)
 
-            # Get record
-            record = await self._get_record(root_domain, subdomain, 'TXT')
+            # Get all matching records
+            records = await self._get_all_records(root_domain, subdomain, 'TXT')
 
-            if not record:
+            if not records:
                 logger.warning(f"TXT record not found: {record_name}")
                 return True
 
-            # Delete record
-            request = models.DeleteRecordRequest()
-            request.Domain = root_domain
-            request.RecordId = record['RecordId']
+            # Delete all matching records
+            for record in records:
+                request = models.DeleteRecordRequest()
+                request.Domain = root_domain
+                request.RecordId = record['RecordId']
 
-            self.client.DeleteRecord(request)
-            logger.info(f"Deleted TencentCloud TXT record: {record_name}")
+                self.client.DeleteRecord(request)
+                logger.info(f"Deleted TencentCloud TXT record: {record_name} (ID: {record['RecordId']})")
 
             return True
 
@@ -109,7 +95,7 @@ class TencentCloudDNSProvider(BaseDNSProvider):
 
     async def _get_record(self, domain: str, subdomain: str, record_type: str) -> Optional[dict]:
         """
-        Get record by domain and subdomain
+        Get first record by domain and subdomain
 
         Args:
             domain: Root domain
@@ -118,6 +104,21 @@ class TencentCloudDNSProvider(BaseDNSProvider):
 
         Returns:
             Record dict if found, None otherwise
+        """
+        records = await self._get_all_records(domain, subdomain, record_type)
+        return records[0] if records else None
+
+    async def _get_all_records(self, domain: str, subdomain: str, record_type: str) -> list:
+        """
+        Get all records by domain, subdomain, and type
+
+        Args:
+            domain: Root domain
+            subdomain: Subdomain
+            record_type: Record type
+
+        Returns:
+            List of record dicts
         """
         try:
             request = models.DescribeRecordListRequest()
@@ -128,16 +129,18 @@ class TencentCloudDNSProvider(BaseDNSProvider):
             response = self.client.DescribeRecordList(request)
 
             if response.RecordList and len(response.RecordList) > 0:
-                record = response.RecordList[0]
-                return {
-                    'RecordId': record.RecordId,
-                    'Name': record.Name,
-                    'Value': record.Value,
-                    'Type': record.Type
-                }
+                return [
+                    {
+                        'RecordId': record.RecordId,
+                        'Name': record.Name,
+                        'Value': record.Value,
+                        'Type': record.Type
+                    }
+                    for record in response.RecordList
+                ]
 
-            return None
+            return []
 
         except Exception as e:
             logger.error(f"Failed to get TencentCloud record: {str(e)}")
-            return None
+            return []

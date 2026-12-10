@@ -35,6 +35,7 @@ export interface CertificateCreate {
 }
 
 export interface CertificateUpdate {
+  dns_provider_id?: number
   auto_renew?: boolean
   renew_days?: number
 }

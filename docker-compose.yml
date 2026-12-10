@@ -9,9 +9,9 @@ services:
     expose:
       - "8000"
     volumes:
-      - ./data/certs:/app/data/certs
+      - ./data/certs:/data/certs
       - ./data/db:/app/data/db
-      - ./data/logs:/app/data/logs
+      - ./data/logs:/data/logs
     environment:
       - DATABASE_URL=sqlite:////app/data/db/xcert.db
       - SECRET_KEY=${SECRET_KEY}
@@ -40,6 +40,8 @@ services:
       - "traefik.http.routers.xcert.entrypoints=websecure"
       - "traefik.http.routers.xcert.tls=true"
       - "traefik.http.routers.xcert.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.xcert.middlewares=xcert-auth"
+      - "traefik.http.middlewares.xcert-auth.basicauth.users=z12603:$$2y$$05$$PUe0xuTN8IDWnXwIC97ASeyJPw1qKNuMhZ54wFSXcZvAe8mF/JuN."
       - "traefik.http.services.xcert.loadbalancer.server.port=80"
       # HTTP to HTTPS redirect
       - "traefik.http.routers.xcert-http.rule=Host(`xcert.humblebot.site`)"

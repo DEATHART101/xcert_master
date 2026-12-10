@@ -14,6 +14,7 @@ export interface Listener {
   remote_fullchain_path: string | null
   post_deploy_command: string | null
   webhook_url: string | null
+  cdn_domains: string | null
   is_active: number
   last_deploy_at: string | null
   last_deploy_status: string | null
@@ -43,9 +44,13 @@ export interface ListenerCreate {
   post_deploy_command?: string
   webhook_url?: string
   webhook_headers?: string
+  cloud_secret_id?: string
+  cloud_secret_key?: string
+  cdn_domains?: string
 }
 
 export interface ListenerUpdate {
+  certificate_id?: number
   name?: string
   ssh_host?: string
   ssh_port?: number
@@ -59,6 +64,9 @@ export interface ListenerUpdate {
   post_deploy_command?: string
   webhook_url?: string
   webhook_headers?: string
+  cloud_secret_id?: string
+  cloud_secret_key?: string
+  cdn_domains?: string
   is_active?: number
 }
 
@@ -77,6 +85,9 @@ export const listenersApi = {
   },
   delete(id: number) {
     return client.delete(`/listeners/${id}`)
+  },
+  duplicate(id: number) {
+    return client.post<Listener>(`/listeners/${id}/duplicate`)
   },
   test(id: number) {
     return client.post<{ success: boolean; message: string }>(`/listeners/${id}/test`)

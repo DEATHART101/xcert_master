@@ -16,8 +16,9 @@ from app.schemas.listener import (
     ListenerListResponse
 )
 from app.services.ssh_service import SSHService
+from app.services.tencent_cdn_service import TencentCDNService
 from app.core.security import get_current_user_optional
-from app.core.exceptions import SSHException
+from app.core.exceptions import CertificateException, SSHException
 
 logger = logging.getLogger(__name__)
 
@@ -79,10 +80,10 @@ async def create_listener(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Certificate not found")
 
     # Validate listener type
-    if listener_data.listener_type not in ['ssh', 'webhook', 'local']:
+    if listener_data.listener_type not in ['ssh', 'webhook', 'local', 'tencent_cdn']:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid listener type. Supported types: ssh, webhook, local"
+            detail="Invalid listener type. Supported types: ssh, webhook, local, tencent_cdn"
         )
 
     # Validate SSH configuration
@@ -105,6 +106,13 @@ async def create_listener(
                 detail="SSH private key is required for key authentication"
             )
 
+    if listener_data.listener_type == 'tencent_cdn':
+        if not all([listener_data.cloud_secret_id, listener_data.cloud_secret_key, listener_data.cdn_domains]):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Tencent Cloud SecretId, SecretKey, and CDN domains are required"
+            )
+
     # Create listener
     listener = Listener(
         certificate_id=listener_data.certificate_id,
@@ -119,7 +127,8 @@ async def create_listener(
         remote_fullchain_path=listener_data.remote_fullchain_path,
         post_deploy_command=listener_data.post_deploy_command,
         webhook_url=listener_data.webhook_url,
-        webhook_headers=listener_data.webhook_headers
+        webhook_headers=listener_data.webhook_headers,
+        cdn_domains=listener_data.cdn_domains,
     )
 
     # Set encrypted credentials
@@ -128,6 +137,12 @@ async def create_listener(
 
     if listener_data.ssh_private_key:
         listener.ssh_private_key = listener_data.ssh_private_key
+
+    if listener_data.cloud_secret_id:
+        listener.cloud_secret_id = listener_data.cloud_secret_id
+
+    if listener_data.cloud_secret_key:
+        listener.cloud_secret_key = listener_data.cloud_secret_key
 
     db.add(listener)
     db.commit()
@@ -158,6 +173,56 @@ async def get_listener(
     return listener
 
 
+@router.post("/{listener_id}/duplicate", response_model=ListenerResponse, status_code=status.HTTP_201_CREATED)
+async def duplicate_listener(
+    listener_id: int,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user_optional)
+):
+    """
+    Duplicate listener with the same configuration.
+
+    The duplicated listener is created deactivated by default and its name
+    receives a copy suffix.
+    """
+    listener = db.query(Listener).filter(Listener.id == listener_id).first()
+
+    if not listener:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Listener not found")
+
+    duplicated_listener = Listener(
+        certificate_id=listener.certificate_id,
+        name=f"{listener.name} Copy",
+        listener_type=listener.listener_type,
+        ssh_host=listener.ssh_host,
+        ssh_port=listener.ssh_port,
+        ssh_user=listener.ssh_user,
+        ssh_auth_type=listener.ssh_auth_type,
+        remote_cert_path=listener.remote_cert_path,
+        remote_key_path=listener.remote_key_path,
+        remote_fullchain_path=listener.remote_fullchain_path,
+        post_deploy_command=listener.post_deploy_command,
+        webhook_url=listener.webhook_url,
+        webhook_headers=listener.webhook_headers,
+        cdn_domains=listener.cdn_domains,
+        is_active=0,
+    )
+
+    # Copy encrypted credentials without exposing them via the API.
+    duplicated_listener._ssh_password = listener._ssh_password
+    duplicated_listener._ssh_private_key = listener._ssh_private_key
+    duplicated_listener._cloud_secret_id = listener._cloud_secret_id
+    duplicated_listener._cloud_secret_key = listener._cloud_secret_key
+
+    db.add(duplicated_listener)
+    db.commit()
+    db.refresh(duplicated_listener)
+
+    logger.info(f"Duplicated listener {listener.id} -> {duplicated_listener.id}")
+
+    return duplicated_listener
+
+
 @router.put("/{listener_id}", response_model=ListenerResponse)
 async def update_listener(
     listener_id: int,
@@ -176,6 +241,16 @@ async def update_listener(
 
     if not listener:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Listener not found")
+
+    if listener_data.certificate_id is not None:
+        certificate = db.query(Certificate).filter(
+            Certificate.id == listener_data.certificate_id
+        ).first()
+
+        if not certificate:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Certificate not found")
+
+        listener.certificate_id = listener_data.certificate_id
 
     # Update fields
     if listener_data.name is not None:
@@ -216,6 +291,15 @@ async def update_listener(
 
     if listener_data.webhook_headers is not None:
         listener.webhook_headers = listener_data.webhook_headers
+
+    if listener_data.cloud_secret_id is not None:
+        listener.cloud_secret_id = listener_data.cloud_secret_id
+
+    if listener_data.cloud_secret_key is not None:
+        listener.cloud_secret_key = listener_data.cloud_secret_key
+
+    if listener_data.cdn_domains is not None:
+        listener.cdn_domains = listener_data.cdn_domains
 
     if listener_data.is_active is not None:
         listener.is_active = listener_data.is_active
@@ -270,6 +354,15 @@ async def test_listener(
     if not listener:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Listener not found")
 
+    if listener.listener_type == 'tencent_cdn':
+        try:
+            return TencentCDNService(listener).test_connection()
+        except CertificateException as e:
+            return {
+                "success": False,
+                "message": str(e)
+            }
+
     if listener.listener_type != 'ssh':
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -321,25 +414,26 @@ async def push_to_listener(
         if listener.listener_type == 'ssh':
             ssh_service = SSHService(listener)
             result = ssh_service.deploy_certificate(certificate)
-
-            listener.last_deploy_at = datetime.utcnow()
-            listener.last_deploy_status = 'success'
-            listener.last_deploy_message = 'Certificate deployed successfully'
-            db.commit()
-
-            return {
-                "success": True,
-                "message": "Certificate deployed successfully",
-                "details": result
-            }
-
+        elif listener.listener_type == 'tencent_cdn':
+            result = TencentCDNService(listener).deploy_certificate(certificate)
         else:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Push not supported for listener type '{listener.listener_type}'"
             )
 
-    except SSHException as e:
+        listener.last_deploy_at = datetime.utcnow()
+        listener.last_deploy_status = 'success'
+        listener.last_deploy_message = 'Certificate deployed successfully'
+        db.commit()
+
+        return {
+            "success": True,
+            "message": "Certificate deployed successfully",
+            "details": result
+        }
+
+    except (CertificateException, SSHException) as e:
         listener.last_deploy_at = datetime.utcnow()
         listener.last_deploy_status = 'failed'
         listener.last_deploy_message = str(e)

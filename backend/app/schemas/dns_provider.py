@@ -11,7 +11,7 @@ class DNSProviderCreate(BaseModel):
     name: str = Field(..., description="Provider name")
     provider_type: str = Field(..., description="Provider type (aliyun, tencentcloud, cloudflare)")
     access_key: str = Field(..., description="API access key or email")
-    secret_key: str = Field(..., description="API secret key or token")
+    secret_key: Optional[str] = Field("", description="API secret key or token")
     config: Optional[str] = Field(None, description="Additional configuration (JSON)")
 
 

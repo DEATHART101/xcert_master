@@ -10,7 +10,7 @@ from app.services.encryption_service import EncryptionService
 
 class Listener(Base):
     """
-    Listener configuration for certificate deployment (SSH, webhook, local)
+    Listener configuration for certificate deployment (SSH, webhook, local, Tencent CDN)
     """
     __tablename__ = "listeners"
 
@@ -22,7 +22,7 @@ class Listener(Base):
     # Basic information
     name = Column(String(255), nullable=False)
     listener_type = Column(String(50), nullable=False)
-    # Listener types: ssh, webhook, local
+    # Listener types: ssh, webhook, local, tencent_cdn
 
     # SSH configuration
     ssh_host = Column(String(255), nullable=True)
@@ -43,6 +43,11 @@ class Listener(Base):
     # Webhook configuration
     webhook_url = Column(String(512), nullable=True)
     webhook_headers = Column(Text, nullable=True)  # JSON
+
+    # Cloud API configuration
+    _cloud_secret_id = Column("cloud_secret_id", Text, nullable=True)  # Encrypted
+    _cloud_secret_key = Column("cloud_secret_key", Text, nullable=True)  # Encrypted
+    cdn_domains = Column(Text, nullable=True)  # newline/comma separated domains
 
     # Status
     is_active = Column(Integer, default=1)
@@ -86,6 +91,36 @@ class Listener(Base):
             self._ssh_private_key = EncryptionService.encrypt(value)
         else:
             self._ssh_private_key = ""
+
+    @property
+    def cloud_secret_id(self) -> str:
+        """Decrypt and return cloud API secret ID"""
+        if self._cloud_secret_id:
+            return EncryptionService.decrypt(self._cloud_secret_id)
+        return ""
+
+    @cloud_secret_id.setter
+    def cloud_secret_id(self, value: str):
+        """Encrypt and store cloud API secret ID"""
+        if value:
+            self._cloud_secret_id = EncryptionService.encrypt(value)
+        else:
+            self._cloud_secret_id = ""
+
+    @property
+    def cloud_secret_key(self) -> str:
+        """Decrypt and return cloud API secret key"""
+        if self._cloud_secret_key:
+            return EncryptionService.decrypt(self._cloud_secret_key)
+        return ""
+
+    @cloud_secret_key.setter
+    def cloud_secret_key(self, value: str):
+        """Encrypt and store cloud API secret key"""
+        if value:
+            self._cloud_secret_key = EncryptionService.encrypt(value)
+        else:
+            self._cloud_secret_key = ""
 
     def __repr__(self):
         return f"<Listener(id={self.id}, name={self.name}, type={self.listener_type})>"

@@ -30,16 +30,18 @@ class ACMEService:
     Service for ACME protocol operations with Let's Encrypt
     """
 
-    def __init__(self, directory_url: Optional[str] = None, account_key_pem: Optional[str] = None):
+    def __init__(self, directory_url: Optional[str] = None, account_key_pem: Optional[str] = None, account_uri: Optional[str] = None):
         """
         Initialize ACME service
 
         Args:
             directory_url: ACME directory URL (defaults to production)
             account_key_pem: Account private key in PEM format
+            account_uri: Existing account URI for registration lookup
         """
         self.directory_url = directory_url or settings.ACME_DIRECTORY_URL
         self.account_key_pem = account_key_pem
+        self.account_uri = account_uri
         self._client: Optional[ClientV2] = None
         self._account_key: Optional[JWK] = None
 
@@ -108,6 +110,14 @@ class ACMEService:
 
         # Create client
         self._client = client.ClientV2(directory, net)
+
+        # Associate with existing account if URI is known
+        if self.account_uri:
+            regr = messages.RegistrationResource(
+                uri=self.account_uri,
+                body=messages.Registration()
+            )
+            self._client.query_registration(regr)
 
         return self._client
 
@@ -241,7 +251,7 @@ class ACMEService:
             if san_domains:
                 all_domains.extend(san_domains)
 
-            order = acme_client.new_order(csr.public_bytes(serialization.Encoding.DER))
+            order = acme_client.new_order(csr.public_bytes(serialization.Encoding.PEM))
 
             logger.info(f"Created order for domains: {all_domains}")
 
@@ -273,26 +283,26 @@ class ACMEService:
                     if not success:
                         raise ACMEException(f"Failed to add DNS record for {authz_domain}")
 
-                dns_records.append((authz_domain, record_name, validation, dns_challenge))
+                dns_records.append((authz_domain, record_name, validation, dns_challenge, authz))
 
             # Wait for DNS propagation
             logger.info(f"Waiting {settings.DNS_PROPAGATION_WAIT}s for DNS propagation...")
             time.sleep(settings.DNS_PROPAGATION_WAIT)
 
             # Answer challenges
-            for authz_domain, record_name, validation, dns_challenge in dns_records:
+            for authz_domain, record_name, validation, dns_challenge, authz in dns_records:
                 logger.info(f"Answering challenge for {authz_domain}")
-                response = acme_client.answer_challenge(dns_challenge, dns_challenge.response(self._get_or_create_account_key()))
+                acme_client.answer_challenge(dns_challenge, dns_challenge.response(self._get_or_create_account_key()))
 
-                # Poll for validation
+                # Poll authorization for validation
                 max_attempts = 30
                 for attempt in range(max_attempts):
                     time.sleep(2)
-                    authz_status = acme_client.poll(dns_challenge)
-                    if authz_status.body.status == messages.STATUS_VALID:
+                    updated_authz, _ = acme_client.poll(authz)
+                    if updated_authz.body.status == messages.STATUS_VALID:
                         logger.info(f"Challenge validated for {authz_domain}")
                         break
-                    elif authz_status.body.status == messages.STATUS_INVALID:
+                    elif updated_authz.body.status == messages.STATUS_INVALID:
                         raise ACMEException(f"Challenge validation failed for {authz_domain}")
 
                     if attempt == max_attempts - 1:

@@ -234,6 +234,21 @@ class SSHService:
             logger.error(f"Failed to execute command: {str(e)}")
             raise SSHException(f"Command execution failed: {str(e)}")
 
+    def _resolve_remote_path(self, remote_path: str, default_filename: str) -> str:
+        """
+        If remote_path is a directory (ends with /), append the default filename.
+
+        Args:
+            remote_path: Remote path from listener config
+            default_filename: Default filename to use if path is a directory
+
+        Returns:
+            Resolved remote file path
+        """
+        if remote_path.endswith('/'):
+            return remote_path + default_filename
+        return remote_path
+
     def deploy_certificate(self, certificate: Certificate) -> Dict[str, any]:
         """
         Deploy certificate to remote server
@@ -257,27 +272,30 @@ class SSHService:
 
             # Upload certificate
             if self.listener.remote_cert_path and certificate.cert_path:
+                dest = self._resolve_remote_path(self.listener.remote_cert_path, 'cert.pem')
                 self.upload_file(
                     certificate.cert_path,
-                    self.listener.remote_cert_path,
+                    dest,
                     permissions=0o644
                 )
                 results['cert_uploaded'] = True
 
             # Upload private key
             if self.listener.remote_key_path and certificate.key_path:
+                dest = self._resolve_remote_path(self.listener.remote_key_path, 'privkey.pem')
                 self.upload_file(
                     certificate.key_path,
-                    self.listener.remote_key_path,
+                    dest,
                     permissions=0o600  # Private key should be read-only by owner
                 )
                 results['key_uploaded'] = True
 
             # Upload fullchain
             if self.listener.remote_fullchain_path and certificate.fullchain_path:
+                dest = self._resolve_remote_path(self.listener.remote_fullchain_path, 'fullchain.pem')
                 self.upload_file(
                     certificate.fullchain_path,
-                    self.listener.remote_fullchain_path,
+                    dest,
                     permissions=0o644
                 )
                 results['fullchain_uploaded'] = True
@@ -288,7 +306,21 @@ class SSHService:
                 results['post_deploy_command'] = cmd_result
 
                 if cmd_result['exit_code'] != 0:
-                    logger.warning(f"Post-deploy command failed: {cmd_result['stderr']}")
+                    details = []
+                    if cmd_result.get('stderr'):
+                        details.append(f"stderr:\n{cmd_result['stderr'].strip()}")
+                    if cmd_result.get('stdout'):
+                        details.append(f"stdout:\n{cmd_result['stdout'].strip()}")
+
+                    message = (
+                        f"Post-deploy command failed with exit code {cmd_result['exit_code']}: "
+                        f"{self.listener.post_deploy_command}"
+                    )
+                    if details:
+                        message = f"{message}\n" + "\n".join(details)
+
+                    logger.warning(message)
+                    raise SSHException(message)
 
             # Disconnect
             self.disconnect()

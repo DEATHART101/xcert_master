@@ -2,7 +2,7 @@
 Cloudflare DNS provider implementation
 """
 import logging
-from typing import Optional
+from typing import List, Optional
 import CloudFlare
 
 from app.dns_providers.base import BaseDNSProvider
@@ -53,8 +53,10 @@ class CloudflareDNSProvider(BaseDNSProvider):
             if not zone_id:
                 raise DNSException(f"Zone not found for domain: {root_domain}")
 
-            # Check if record exists
-            existing_record = await self._get_record(zone_id, record_name, 'TXT')
+            existing_records = await self._get_records(zone_id, record_name, 'TXT')
+            if any(record.get('content') == value for record in existing_records):
+                logger.info(f"Cloudflare TXT record already exists: {record_name} = {value}")
+                return True
 
             dns_record = {
                 'name': record_name,
@@ -63,18 +65,8 @@ class CloudflareDNSProvider(BaseDNSProvider):
                 'ttl': 120
             }
 
-            if existing_record:
-                # Update existing record
-                self.client.zones.dns_records.put(
-                    zone_id,
-                    existing_record['id'],
-                    data=dns_record
-                )
-                logger.info(f"Updated Cloudflare TXT record: {record_name} = {value}")
-            else:
-                # Create new record
-                self.client.zones.dns_records.post(zone_id, data=dns_record)
-                logger.info(f"Added Cloudflare TXT record: {record_name} = {value}")
+            self.client.zones.dns_records.post(zone_id, data=dns_record)
+            logger.info(f"Added Cloudflare TXT record: {record_name} = {value}")
 
             return True
 
@@ -105,15 +97,15 @@ class CloudflareDNSProvider(BaseDNSProvider):
                 logger.warning(f"Zone not found for domain: {root_domain}")
                 return True
 
-            # Get record
-            record = await self._get_record(zone_id, record_name, 'TXT')
-            if not record:
+            records = await self._get_records(zone_id, record_name, 'TXT')
+            if not records:
                 logger.warning(f"TXT record not found: {record_name}")
                 return True
 
-            # Delete record
-            self.client.zones.dns_records.delete(zone_id, record['id'])
-            logger.info(f"Deleted Cloudflare TXT record: {record_name}")
+            for record in records:
+                self.client.zones.dns_records.delete(zone_id, record['id'])
+
+            logger.info(f"Deleted {len(records)} Cloudflare TXT record(s): {record_name}")
 
             return True
 
@@ -169,3 +161,21 @@ class CloudflareDNSProvider(BaseDNSProvider):
         except Exception as e:
             logger.error(f"Failed to get Cloudflare record: {str(e)}")
             return None
+
+    async def _get_records(self, zone_id: str, record_name: str, record_type: str) -> List[dict]:
+        """
+        Get DNS records by name and type.
+
+        Cloudflare allows multiple TXT records with the same name. DNS-01 for
+        wildcard plus apex domains depends on preserving all validation values.
+        """
+        try:
+            records = self.client.zones.dns_records.get(
+                zone_id,
+                params={'name': record_name, 'type': record_type}
+            )
+            return list(records or [])
+
+        except Exception as e:
+            logger.error(f"Failed to get Cloudflare records: {str(e)}")
+            return []

@@ -80,7 +80,7 @@ async def create_dns_provider(
 
     # Set encrypted credentials
     provider.access_key = provider_data.access_key
-    provider.secret_key = provider_data.secret_key
+    provider.secret_key = provider_data.secret_key or ""
 
     db.add(provider)
     db.commit()
